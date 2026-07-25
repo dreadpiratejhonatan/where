@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   MapContainer,
   TileLayer,
@@ -25,11 +25,15 @@ interface CompanyMapProps {
 const DEFAULT_CENTER: [number, number] = [-23.5885, -46.6835];
 const DEFAULT_ZOOM = 14;
 
-function createPinIcon(name: string, active: boolean, uncertain: boolean) {
+type PinMode = "dot" | "labeled";
+
+function createPinIcon(
+  name: string,
+  active: boolean,
+  uncertain: boolean,
+  mode: PinMode,
+) {
   const color = active ? "#0f766e" : uncertain ? "#d97706" : "#1e293b";
-  const labelBg = active ? color : uncertain ? "#fffbeb" : "#ffffff";
-  const labelFg = active ? "#ffffff" : uncertain ? "#92400e" : "#334155";
-  const border = active ? color : uncertain ? "#fcd34d" : "#e2e8f0";
   const safeName = name
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -37,14 +41,29 @@ function createPinIcon(name: string, active: boolean, uncertain: boolean) {
     .replaceAll('"', "&quot;");
   const mark = uncertain ? " ?" : "";
 
+  if (mode === "dot") {
+    const size = active ? 16 : 11;
+    const ring = active ? 3 : 2;
+    return L.divIcon({
+      className: "company-pin",
+      html: `<div style="width:${size}px;height:${size}px;border-radius:999px;background:${color};border:${ring}px solid #fff;box-shadow:0 1px 4px rgba(15,23,42,.28)"></div>`,
+      iconSize: [size, size],
+      iconAnchor: [size / 2, size / 2],
+    });
+  }
+
+  const labelBg = active ? color : uncertain ? "#fffbeb" : "#ffffff";
+  const labelFg = active ? "#ffffff" : uncertain ? "#92400e" : "#334155";
+  const border = active ? color : uncertain ? "#fcd34d" : "#e2e8f0";
+
   return L.divIcon({
     className: "company-pin",
-    html: `<div style="display:flex;flex-direction:column;align-items:center">
-      <span style="background:${labelBg};color:${labelFg};border:1px solid ${border};border-radius:999px;padding:2px 8px;font:600 10px/1.2 system-ui,sans-serif;box-shadow:0 1px 3px rgba(15,23,42,.12);white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis">${safeName}${mark}</span>
+    html: `<div style="display:flex;flex-direction:column;align-items:center;pointer-events:none">
+      <span style="background:${labelBg};color:${labelFg};border:1px solid ${border};border-radius:999px;padding:3px 9px;font:600 11px/1.2 system-ui,sans-serif;box-shadow:0 2px 8px rgba(15,23,42,.18);white-space:nowrap;max-width:180px;overflow:hidden;text-overflow:ellipsis">${safeName}${mark}</span>
       <span style="width:14px;height:14px;margin-top:4px;border-radius:999px;background:${color};border:2px solid #fff;box-shadow:0 2px 6px rgba(15,23,42,.25)"></span>
     </div>`,
-    iconSize: [160, 36],
-    iconAnchor: [80, 36],
+    iconSize: [180, 40],
+    iconAnchor: [90, 40],
   });
 }
 
@@ -68,13 +87,14 @@ function FitBounds({
       return;
     }
 
+    // Com muitas empresas, não abre o zoom demais — evita “nuvem” ilegível
     const bounds = L.latLngBounds(
       companies.map((c) => [c.lat, c.lng] as [number, number]),
     );
     map.fitBounds(bounds, {
       paddingTopLeft: [48, 64],
       paddingBottomRight: [48, 64 + bottomInset],
-      maxZoom: 16,
+      maxZoom: companies.length > 40 ? 14 : 15,
       animate: true,
     });
   }, [companies, bottomInset, map]);
@@ -140,6 +160,16 @@ export function CompanyMap({
 }: CompanyMapProps) {
   const [tiles, setTiles] = useState<TileLayerConfig>(primaryTiles);
   const [fallbackUsed, setFallbackUsed] = useState(false);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  const ordered = useMemo(() => {
+    // Selecionado / hover por cima dos outros pins
+    return [...companies].sort((a, b) => {
+      const score = (c: Company) =>
+        c.id === selected?.id ? 2 : c.id === hoveredId ? 1 : 0;
+      return score(a) - score(b);
+    });
+  }, [companies, selected?.id, hoveredId]);
 
   return (
     <div className="relative h-full w-full bg-[#e8eef3]">
@@ -163,29 +193,35 @@ export function CompanyMap({
         <FitBounds companies={companies} bottomInset={bottomInset} />
         <FlyToSelected selected={selected} bottomInset={bottomInset} />
 
-        {companies.map((company) => {
+        {ordered.map((company) => {
           const active = selected?.id === company.id;
+          const hovered = hoveredId === company.id;
+          const showLabel = active || hovered;
           return (
             <Marker
               key={company.id}
               position={[company.lat, company.lng]}
+              zIndexOffset={active ? 1000 : hovered ? 500 : 0}
               icon={createPinIcon(
                 company.name,
                 active,
                 Boolean(company.addressUncertain),
+                showLabel ? "labeled" : "dot",
               )}
               eventHandlers={{
                 click: (e) => {
                   L.DomEvent.stopPropagation(e.originalEvent);
                   onSelect(company);
                 },
+                mouseover: () => setHoveredId(company.id),
+                mouseout: () =>
+                  setHoveredId((id) => (id === company.id ? null : id)),
               }}
             />
           );
         })}
       </MapContainer>
 
-      {/* Card flutuante — mais confiável que Popup do Leaflet no HostGator */}
       {selected ? (
         <div
           className="pointer-events-none absolute z-[1100] px-3"
